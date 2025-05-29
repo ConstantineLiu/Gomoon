@@ -517,15 +517,56 @@ export const newClaudeModel = (config: Models['Claude'], modelName: string) =>
 
 export const newCustomModel = (model: Models['CustomModel']) => {
   const current = model.models.find((m) => m.customModel === model.selectModel) || model.models[0]
-  return new ChatOpenAI({
+  const customModel = new ChatDeepSeek({
     streaming: true,
     modelName: current.customModel,
-    openAIApiKey: current.apiKey || 'api-key',
+    apiKey: current.apiKey || 'api-key',
     temperature: current.temperature,
     configuration: {
       baseURL: current.baseURL
     }
   })
+  customModel.invoke = async (...args) => {
+    const stream = await customModel.stream(args[0], {
+      signal: args[1]?.signal as AbortSignal,
+      callbacks: [
+        {
+          handleLLMEnd(output) {
+            args?.[1]?.callbacks?.[0]?.handleLLMEnd?.(output)
+          },
+          handleLLMError(err) {
+            args?.[1]?.callbacks?.[0]?.handleLLMError?.(err)
+          }
+        }
+      ]
+    })
+    let reasoning_staus = 0 // 0 未开始，1 推理中，2 推理结束
+    for await (const chunk of stream) {
+      console.log(chunk)
+      if (chunk.additional_kwargs.reasoning_content) {
+        if (reasoning_staus === 0) {
+          reasoning_staus = 1
+          args?.[1]?.callbacks?.[0]?.handleLLMNewToken?.('> ')
+        }
+        // 遇到了回车的时候，需要适配在回车前面加上 >
+        if ((chunk.additional_kwargs.reasoning_content as string).includes('\n')) {
+          args?.[1]?.callbacks?.[0]?.handleLLMNewToken?.(
+            (chunk.additional_kwargs.reasoning_content as string).replaceAll('\n', '\n> ')
+          )
+        } else {
+          args?.[1]?.callbacks?.[0]?.handleLLMNewToken?.(chunk.additional_kwargs.reasoning_content)
+        }
+      }
+      if (chunk.content) {
+        if (reasoning_staus === 1) {
+          reasoning_staus = 2
+        }
+        args?.[1]?.callbacks?.[0]?.handleLLMNewToken?.(chunk.content)
+      }
+    }
+    return null as any
+  }
+  return customModel
 }
 
 export const loadLMMap = async (
